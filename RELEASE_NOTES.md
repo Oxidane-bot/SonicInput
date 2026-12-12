@@ -1,43 +1,14 @@
-# SonicInput v0.8.8 Release Notes
+## Windows 10 / 11 启动修复
 
-Release date: 2026-07-29
+- 首次使用默认显示主窗口。已保存的托盘启动设置会保留。若双击后看不到窗口，请先从托盘退出旧实例，再在下载目录运行 `SonicInput-v0.8.9-win64.exe --show`。可在设置里取消“启动后最小化到托盘”。
+- 托盘无法显示时，程序会打开主窗口，关闭窗口即可退出。
+- GUI 初始化异常会弹出错误提示。需要反馈问题时，可查看 `%APPDATA%\SonicInput\logs\crash.log`，分享前请隐去个人信息。
+- 发布检查会在全新配置下无参数启动打包后的程序，确认 Qt 事件循环运行且主窗口可见。
 
-## Highlights
+## Windows startup fixes
 
-- Removed the legacy `ConfigService` and `EventBus` compatibility modules. Supported integrations now import `RefactoredConfigService` from `sonicinput.core.services.config` and `DynamicEventSystem` from `sonicinput.core.services.dynamic_event_system`.
-- Removed the old `--test` and `--diagnostics` command-line harness, its model tester, and the EventBus compatibility tests. Default startup still performs the GUI preflight, while `--gui`, `--validate`, and packaged `--package-smoke` remain supported.
-- Removed orphaned constant modules, legacy `ConfigKeys`, dependency diagnostics, unused exception types, an unused QML page, and obsolete recording tray images. Existing Whisper configuration files remain supported by the configuration migrator.
-- Narrowed unused service and interface APIs across hotkeys, logging, events, transcription, recording, AI clients, state management, queues, and caches. Active internal methods and runtime behavior remain intact.
-- Replaced the final legacy configuration startup path with direct `RefactoredConfigService` construction and standardized current service imports.
-- Moved the manual settings visual audit from the pytest tree to `scripts/settings_visual_audit.py`. Its Qt object types are explicit, and the offscreen audit generates 34 non-empty screenshots.
-- Retired the eight temporary Stage 6 transcription observability scripts and their 38 script tests. Production `transcription_path` and `transcription_decision_reason` fields, database migrations, runtime log events, and quality-audit path statistics are unchanged.
-- Removed more than 14,000 lines across 74 files while retaining the supported desktop application, local Sherpa ASR, SOCKS support, quality tooling, and release pipeline.
+New profiles open the main window by default. Existing tray preferences are preserved. Use `SonicInput-v0.8.9-win64.exe --show` to show the window for one launch. If the tray is unavailable, the window opens automatically and closing it exits the app. GUI initialization exceptions now display a diagnostic message and log path.
 
-## Upgrade Notes
+Download the Windows x64 executable below. The accompanying SHA-256 file can be used to verify the download.
 
-- No configuration or database migration is required.
-- This release intentionally removes obsolete public Python APIs without a deprecation period. SonicInput is maintained as a desktop application rather than a general-purpose Python SDK.
-- Replace old service imports with `sonicinput.core.services.config.RefactoredConfigService` and `sonicinput.core.services.dynamic_event_system.DynamicEventSystem`.
-- Replace `dependency_diagnostics` with the retained startup diagnostics and `create_app_icon()` with `get_app_icon()`.
-- The removed `--test` and `--diagnostics` options now produce the standard argparse exit code 2.
-
-## Validation
-
-- `uv run ruff check src tests app.py build_nuitka.py scripts`
-- `uv run ruff format --check src tests app.py build_nuitka.py scripts`
-- `uv run mypy src app.py build_nuitka.py scripts`: 137 source files checked
-- `uv run vulture src tests app.py build_nuitka.py scripts --min-confidence 80`
-- `uv run pytest -m "not gui and not gpu and not e2e" -v`: 393 passed, 77 deselected
-- Offscreen GUI/QML regression suite: 69 passed, 401 deselected
-- Settings visual audit: 34 non-empty PNG files
-- Bandit medium/high severity scan: no findings
-- `uv build`, source CLI smoke, and source package smoke
-- Local Nuitka 2.8.4/MSVC 14.3 onefile build: 68.23 MiB; packaged runtime smoke passed
-
-## Artifacts
-
-- `SonicInput-v0.8.8-win64.exe`
-- `SonicInput-v0.8.8-win64.exe.sha256`
-- Optional offline archives when release models are supplied
-
-The GitHub Release attaches the generated SHA-256 sidecar; use it to verify the executable after download.
+Related reports: #4 and #5.

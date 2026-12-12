@@ -109,12 +109,26 @@ function Invoke-ReleaseSmoke {
         Invoke-PackagedCommand -ExecutablePath $ExecutablePath -Argument "--package-smoke" -Description "Packaged runtime smoke"
 
         Write-Output "[SMOKE] Offscreen GUI startup"
-        $guiProcess = Start-Process -FilePath $ExecutablePath -ArgumentList "--gui" -PassThru -WindowStyle Hidden
-        Start-Sleep -Seconds 12
-        $guiProcess.Refresh()
-        if ($guiProcess.HasExited) {
-            throw "Packaged offscreen GUI exited during startup (exit code: $($guiProcess.ExitCode))"
-        }
+        $statePath = Join-Path $smokeAppData "SonicInput\logs\runtime_state.json"
+        $guiProcess = Start-Process -FilePath $ExecutablePath -PassThru -WindowStyle Hidden
+        $deadline = [DateTime]::UtcNow.AddSeconds(90)
+        do {
+            Start-Sleep -Milliseconds 500
+            $guiProcess.Refresh()
+            if ($guiProcess.HasExited) {
+                throw "Packaged GUI exited during startup (exit code: $($guiProcess.ExitCode))"
+            }
+            try {
+                $state = Get-Content -LiteralPath $statePath -Raw -ErrorAction Stop | ConvertFrom-Json
+            } catch {
+                continue
+            }
+            if ($state.last_stage -eq "qt_event_loop_running" -and $state.details.window_visible -eq $true) {
+                Write-Output "[SMOKE] Main window visible in Qt event loop"
+                return
+            }
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Packaged GUI did not show a main window. Last stage: $($state.last_stage)"
     } finally {
         if ($guiProcess -and -not $guiProcess.HasExited) {
             & taskkill /PID $guiProcess.Id /T /F *> $null

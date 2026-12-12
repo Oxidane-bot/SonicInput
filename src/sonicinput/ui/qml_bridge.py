@@ -119,7 +119,7 @@ class FluentSettingsViewModel(
 
     @Property(bool, notify=SettingsViewModelBase.changed)
     def startMinimized(self) -> bool:
-        return bool(self._get("ui.start_minimized", True))
+        return bool(self._get("ui.start_minimized", False))
 
     @Slot(bool)
     def setStartMinimized(self, value: bool) -> None:

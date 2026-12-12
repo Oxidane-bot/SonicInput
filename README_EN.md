@@ -13,13 +13,9 @@
 - Local lexicon memory: user-confirmed entries are injected before later AI cleanup only when phonetically relevant
 - Lexicon review: the settings page can ask the configured AI provider to mine raw ASR context for candidate terms
 
-## What's New (v0.8.8)
-- **Legacy API cleanup** removes the old `ConfigService` and `EventBus` compatibility modules plus unused service, interface, and exception methods. Supported code now uses `RefactoredConfigService` and `DynamicEventSystem` directly.
-- **Focused CLI** removes the old `--test` and `--diagnostics` harness while retaining default GUI startup, `--gui`, `--validate`, and the release-only `--package-smoke` gate.
-- **Lean diagnostics and assets** remove orphaned constants, dependency diagnostics, an unused QML page, and recording tray images while preserving legacy Whisper configuration migration.
-- **Maintained visual audit** moves the settings audit into `scripts/`, fixes its Qt typing explicitly, and continues to cover 34 offscreen screenshot scenarios.
-- **Retired temporary observability tools** remove the complete Stage 6 inspection chain without changing production database fields, migrations, runtime events, or long-term quality audits.
-- **Release validation** passes Ruff, mypy, Vulture, Bandit, 393 non-GUI regressions, 69 offscreen GUI regressions, and a Nuitka/MSVC onefile build.
+## What's New (v0.8.9)
+- New profiles open the main window. Use `SonicInput-v0.8.9-win64.exe --show` to override a saved start-minimized preference for one launch.
+- When the tray is unavailable, the main window stays accessible and closing it quits the app. GUI initialization errors show a message and log path.
 
 ## Performance Notes
 - 2026-03 optimization summary (chunk-stop path, history search/pagination, batch reprocess):  
@@ -30,7 +26,7 @@
 - 4GB RAM+, ~500MB disk
 
 ## Quick Start
-1. Download `SonicInput-v0.8.8-win64.exe` from [Releases](https://github.com/Oxidane-bot/SonicInput/releases)
+1. Download `SonicInput-v0.8.9-win64.exe` from [Releases](https://github.com/Oxidane-bot/SonicInput/releases)
 2. Run the exe; default hotkey is Ctrl+Alt+Space (customize it in settings if it conflicts)
 3. Enter cloud API keys in settings (optional) or use the local model
 

@@ -209,6 +209,11 @@ class TrayController(QObject):
             self._tray_widget.cleanup()
             self._tray_widget = None
 
+    def is_visible(self) -> bool:
+        return bool(
+            self._is_running and self._tray_widget and self._tray_widget.is_visible()
+        )
+
     def _get_component_health(self) -> Dict[str, Any]:
         """Get component-specific health information
 

@@ -99,3 +99,18 @@ def test_on_process_exit_preserves_unclean_shutdown(monkeypatch, tmp_path):
     assert state["clean_shutdown"] is False
     assert state["shutdown_reason"] == "unhandled_exception"
     assert state["last_stage"] == "process_exit_unclean"
+
+
+def test_gui_failure_reports_log_without_qt(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+    import ctypes
+
+    _prepare_isolated_runtime(monkeypatch, tmp_path)
+    monkeypatch.setattr(app.sys, "platform", "win32")
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    native = Mock()
+    monkeypatch.setattr(ctypes, "windll", native, raising=False)
+    app._report_startup_error(ImportError("missing library"))
+    assert "missing library" in app._CRASH_LOG_FILE.read_text(encoding="utf8")
+    assert str(app._CRASH_LOG_FILE) in native.user32.MessageBoxW.call_args.args[1]
+    assert app._runtime_unclean_exit_detected

@@ -230,7 +230,7 @@ class ConfigValidator:
                 "ui": {
                     "show_overlay": True,
                     "launch_at_login": False,
-                    "start_minimized": True,
+                    "start_minimized": False,
                     "language": "auto",
                 },
             }

@@ -101,7 +101,7 @@
     "overlay_always_on_top": true,
     "launch_at_login": false,
     "tray_notifications": false,
-    "start_minimized": true,
+    "start_minimized": false,
     "theme_color": "cyan",
     "language": "auto"
   },

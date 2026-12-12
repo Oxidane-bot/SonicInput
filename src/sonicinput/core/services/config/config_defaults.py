@@ -97,7 +97,7 @@ def get_default_config() -> Dict[str, Any]:
             "overlay_always_on_top": True,
             "launch_at_login": False,
             "tray_notifications": False,
-            "start_minimized": True,
+            "start_minimized": False,
             "theme_color": "cyan",
         },
         "input": {

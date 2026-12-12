@@ -66,10 +66,13 @@ def test_removed_cli_arguments_return_argparse_error(
     initialize.assert_not_called()
 
 
-def test_default_cli_dispatches_to_gui(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "args,force_show", [([], False), (["--gui"], False), (["--show"], True)]
+)
+def test_default_cli_dispatches_to_gui(monkeypatch, args, force_show) -> None:
     from sonicinput import main
 
-    monkeypatch.setattr(sys, "argv", ["sonicinput"])
+    monkeypatch.setattr(sys, "argv", ["sonicinput", *args])
     with (
         patch.object(main, "initialize_runtime_diagnostics"),
         patch.object(main, "_update_runtime_state") as update_runtime_state,
@@ -80,7 +83,7 @@ def test_default_cli_dispatches_to_gui(monkeypatch) -> None:
             main.main()
 
     assert exit_info.value.code == 7
-    run_gui.assert_called_once_with()
+    run_gui.assert_called_once_with(force_show=force_show)
     update_runtime_state.assert_any_call(stage="launch_gui")
 
 
@@ -118,3 +121,25 @@ def test_package_smoke_cli_returns_its_check_result(monkeypatch) -> None:
             main.main()
 
     assert exit_info.value.code == 0
+
+
+@pytest.mark.parametrize(
+    "minimized,visible,force_show,expected",
+    [
+        (False, True, False, False),
+        (True, True, False, True),
+        (True, False, False, False),
+        (True, True, True, False),
+    ],
+)
+def test_only_hide_with_visible_tray(minimized, visible, force_show, expected):
+    from unittest.mock import Mock
+    from sonicinput import main
+    from sonicinput.core.services.config.config_defaults import get_default_config
+
+    assert get_default_config()["ui"]["start_minimized"] is False
+    config = Mock()
+    config.get_setting.return_value = minimized
+    tray = Mock()
+    tray.is_visible.return_value = visible
+    assert main._start_in_tray(config, tray, force_show) is expected

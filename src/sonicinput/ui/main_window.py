@@ -770,7 +770,15 @@ class MainWindow(QMainWindow):
                 ).format(error=error_details),
             )
 
+    def set_tray_available(self, available: bool) -> None:
+        self._tray_available = available
+        self.minimize_button.setVisible(available)
+
     def closeEvent(self, event):
+        if not getattr(self, "_tray_available", True):
+            event.accept()
+            QApplication.quit()
+            return
         """窗口关闭事件"""
         # 最小化到系统托盘而不是真正关闭
         event.ignore()

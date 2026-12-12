@@ -424,42 +424,31 @@ def validate_environment() -> Tuple[bool, Dict[str, Any]]:
         return False, {"error": str(e)}
 
 
-def test_gui_components() -> bool:
-    """Test GUI components in isolation before full startup"""
-    print("=== GUI Component Testing ===")
-
-    try:
-        # Test PySide6 imports
-        print("Testing PySide6 imports...")
-        from PySide6.QtWidgets import QApplication
-
-        print("[PASS] PySide6 imports successful")
-
-        # Test application components (import only)
-        print("Testing application component imports...")
-        print("[PASS] Application component imports successful")
-
-        # Test QApplication creation
-        print("Testing QApplication creation...")
-        existing_app = QApplication.instance()
-        if existing_app is None:
-            existing_app = QApplication(
-                ["-platform", "minimal"]
-            )  # Use minimal platform for testing
-            print("[PASS] QApplication creation successful")
-        else:
-            print("[PASS] QApplication instance already exists")
-
-        return True
-
-    except Exception as e:
-        print(f"[FAIL] GUI component test failed: {e}")
-        if app_logger:
-            app_logger.log_error(e, "gui_component_test")
-        return False
+def _start_in_tray(config, tray_controller, force_show: bool) -> bool:
+    return bool(
+        not force_show
+        and config.get_setting("ui.start_minimized", False)
+        and tray_controller.is_visible()
+    )
 
 
-def run_gui_with_diagnostics() -> int:
+def _report_startup_error(error: Exception) -> None:
+    _record_unhandled_exception("GUI startup", type(error), error, error.__traceback__)
+    if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") not in (
+        "offscreen",
+        "minimal",
+    ):
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            f"SonicInput 启动失败 / Startup failed\n{error}\n\n日志 / Log: {_CRASH_LOG_FILE}",
+            "SonicInput",
+            0x10,
+        )
+
+
+def run_gui_with_diagnostics(force_show: bool = False) -> int:
     """Launch GUI with simplified validation (system checks moved to test mode)"""
     print("=== GUI Startup ===")
     _update_runtime_state(stage="gui_startup_begin")
@@ -475,21 +464,10 @@ def run_gui_with_diagnostics() -> int:
     except Exception as e:
         print(f"Warning: Could not early-load logger config: {e}")
 
-    # Simplified pre-flight: Only GUI-specific validation
-    print("Running GUI-specific validation...")
-
-    # Test GUI components in isolation (GUI-specific check)
-    if not test_gui_components():
-        print("\n[FAIL] GUI component testing failed. Cannot start GUI.")
-        return 1
-
-    print("[PASS] GUI validation completed. Starting GUI...")
-
-    # Proceed with normal GUI startup
-    return run_gui()
+    return run_gui(force_show)
 
 
-def run_gui():
+def run_gui(force_show: bool = False):
     """Launch GUI mode"""
     print("Starting GUI mode...")
 
@@ -576,6 +554,8 @@ def run_gui():
         qt_app = QApplication.instance()
         if qt_app is None:
             qt_app = QApplication(sys.argv)
+        if not isinstance(qt_app, QApplication):
+            raise RuntimeError("GUI startup requires QApplication")
         QQuickStyle.setStyle("FluentWinUI3")
 
         apply_windows_ui_font(qt_app)
@@ -676,8 +656,6 @@ def run_gui():
             ui_settings_service=ui_settings_service,
             ui_model_service=ui_model_service,
         )
-        # Store as qt_app attribute to prevent garbage collection
-        qt_app.main_window = main_window
 
         # Create system tray using new Phase 2 architecture
         app_logger.debug("Creating TrayController with dependency injection...")
@@ -732,7 +710,9 @@ def run_gui():
 
         # Start behavior based on configuration
         config = voice_app.config
-        if config.get_setting("ui.start_minimized", True):
+        main_window.set_tray_available(tray_controller.is_visible())
+        start_in_tray = _start_in_tray(config, tray_controller, force_show)
+        if start_in_tray:
             # Start directly in system tray without showing window
             print("[OK] Started in system tray mode")
             print(
@@ -768,9 +748,7 @@ def run_gui():
                         "TrayController",
                         "RecordingOverlay",
                     ],
-                    "startup_mode": "tray"
-                    if config.get_setting("ui.start_minimized", True)
-                    else "window",
+                    "startup_mode": "tray" if start_in_tray else "window",
                 },
                 component="main",
             )
@@ -811,7 +789,16 @@ def run_gui():
         qt_app.aboutToQuit.connect(on_about_to_quit)
 
         # Run Qt event loop
-        _update_runtime_state(stage="qt_event_loop_running")
+        QTimer.singleShot(
+            0,
+            lambda: _update_runtime_state(
+                stage="qt_event_loop_running",
+                extra={
+                    "window_visible": main_window.isVisible(),
+                    "tray_visible": tray_controller.is_visible(),
+                },
+            ),
+        )
         exit_code = qt_app.exec()
         _update_runtime_state(
             stage="qt_event_loop_exited",
@@ -853,18 +840,8 @@ def run_gui():
         return exit_code
 
     except Exception as e:
-        _update_runtime_state(
-            stage="gui_startup_exception",
-            clean_shutdown=False,
-            shutdown_reason="gui_startup_exception",
-            extra={"error": str(e)},
-        )
-        print(f"ERROR: Failed to start GUI: {e}")
-        print("Full traceback:")
-        import traceback
-
-        traceback.print_exc()
-        sys.exit(1)
+        _report_startup_error(e)
+        return 1
 
 
 class _PackageSmokeSettingsService:
@@ -1057,6 +1034,11 @@ def run_package_smoke() -> bool:
 def main() -> None:
     """Main application entry point"""
     parser = argparse.ArgumentParser(description="Sonic Input")
+    parser.add_argument(
+        "--show",
+        action="store_true",
+        help="Show the main window even when configured to start in the tray",
+    )
     parser.add_argument("--gui", action="store_true", help="Launch with GUI")
     parser.add_argument(
         "--validate", action="store_true", help="Validate environment only"
@@ -1088,7 +1070,7 @@ def main() -> None:
     else:
         # Default: always launch GUI (with or without --gui flag)
         _update_runtime_state(stage="launch_gui")
-        sys.exit(run_gui_with_diagnostics())
+        sys.exit(run_gui_with_diagnostics(force_show=args.show))
 
 
 if __name__ == "__main__":

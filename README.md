@@ -13,13 +13,9 @@
 - 本地词汇记忆：用户确认后的词条会在后续 AI 清理前按同音/近音匹配注入
 - 词汇审查：设置页可调用当前 AI 提供商从 raw 转写上下文中挖掘候选词条
 
-## v0.8.8 更新
-- **遗留 API 清理**：移除旧 `ConfigService`、`EventBus` 兼容模块及未使用的服务、接口和异常方法；当前入口统一使用 `RefactoredConfigService` 与 `DynamicEventSystem`。
-- **CLI 收敛**：删除旧 `--test`、`--diagnostics` 测试框架，保留默认 GUI、`--gui`、`--validate` 与发布包专用 `--package-smoke`。
-- **诊断与资源瘦身**：删除孤立常量、依赖诊断、废弃 QML 页面和录音托盘资源，同时保留旧 Whisper 配置迁移能力。
-- **视觉审计工具归位**：设置页视觉审计脚本移至 `scripts/`，显式修复 Qt 类型，并继续覆盖 34 个离屏截图场景。
-- **观测工具退役**：删除完整 Stage 6 临时检查脚本；生产数据库字段、迁移、运行日志事件和长期质量审计保持不变。
-- **发布验证**：Ruff、mypy、Vulture、Bandit、393 项非 GUI 回归、69 项离屏 GUI 回归及 Nuitka/MSVC 单文件构建均通过。
+## v0.8.9 更新
+- 新配置默认打开主窗口。已开启“启动后最小化到托盘”的用户可用 `SonicInput-v0.8.9-win64.exe --show` 临时显示主窗口。
+- 托盘不可用时显示主窗口，关闭窗口即可退出。GUI 初始化异常会显示错误和日志路径。
 
 ## 性能优化记录
 - 2026-03：分块停止路径、历史搜索/分页、批量重处理等性能整理见  
@@ -30,7 +26,7 @@
 - 内存 4GB+，磁盘 500MB
 
 ## 快速开始
-1. 从 [Releases](https://github.com/Oxidane-bot/SonicInput/releases) 下载 `SonicInput-v0.8.8-win64.exe`
+1. 从 [Releases](https://github.com/Oxidane-bot/SonicInput/releases) 下载 `SonicInput-v0.8.9-win64.exe`
 2. 双击运行，默认热键 Ctrl+Alt+Space（若冲突可在设置中自定义）
 3. 在设置中填写需要的云端 API Key（可选），或直接使用本地模型
 
