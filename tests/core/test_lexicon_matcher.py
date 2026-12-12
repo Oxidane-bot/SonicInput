@@ -208,9 +208,9 @@ class TestSelection:
             for item in matcher.select_relevant_entries("继续讲拍套曲", entries)
         ] == ["PyTorch"]
 
-        cjk_segments, ascii_segments, _ = matcher._text_profile("继续讲拍套曲")
+        cjk_segments, ascii_segments, folded = matcher._text_profile("继续讲拍套曲")
         candidate_entries = matcher._candidate_entries(
-            entries, cjk_segments, ascii_segments
+            entries, cjk_segments, ascii_segments, folded
         )
         assert len(candidate_entries) == 1
 
@@ -266,3 +266,48 @@ class TestSelection:
         result = matcher.select_relevant_entries("拍套曲和派脱去都需要修正", entries)
 
         assert {item["old_form"] for item in result} == {"拍套曲", "派脱去"}
+
+
+def test_ascii_lookup_does_not_import_pinyin(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    code = """
+import sys
+from sonicinput.core.quality import LexiconMatcher
+entries = [{"term": "PyTorch", "old_form": "pie torch"}]
+assert LexiconMatcher().select_relevant_entries("pie torch", entries) == entries
+assert "pypinyin" not in sys.modules
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "APPDATA": str(tmp_path)},
+        check=True,
+        timeout=30,
+    )
+
+
+def test_small_lexicon_filters_before_scoring():
+    matcher = LexiconMatcher()
+    entries = [_entry("程序" + chr(i), "成序" + chr(i)) for i in range(0x4E00, 0x4F00)]
+    entries.append(_entry("支持", "知迟"))
+    profile = matcher._text_profile("项目流程感谢大家的自持")
+    candidates = matcher._candidate_entries(entries, *profile)
+    assert [item.entry for item in candidates] == [entries[-1]]
+
+
+def test_index_keeps_polyphonic_literals_and_joined_ascii_aliases():
+    matcher = LexiconMatcher()
+    entries = [_entry(f"unrelated{i}", f"alias{i}") for i in range(520)]
+    entries.extend([_entry("航", "行"), _entry("ASR", "speech engine")])
+    assert matcher.select_relevant_entries("银行", entries) == [entries[-2]]
+    assert matcher.select_relevant_entries("speechengine", entries) == [entries[-1]]
+    assert matcher.select_relevant_entries("speechengime", entries) == [entries[-1]]
+
+
+def test_short_ascii_edits_at_both_edges():
+    matcher = LexiconMatcher()
+    entries = [_entry("software", "cat")]
+    for text in ("bat", "ca", "at", "cart", "cats", "scat"):
+        assert matcher.select_relevant_entries(text, entries) == entries

@@ -1,14 +1,16 @@
-## Windows 10 / 11 启动修复
+## v0.8.10 性能更新
 
-- 首次使用默认显示主窗口。已保存的托盘启动设置会保留。若双击后看不到窗口，请先从托盘退出旧实例，再在下载目录运行 `SonicInput-v0.8.9-win64.exe --show`。可在设置里取消“启动后最小化到托盘”。
-- 托盘无法显示时，程序会打开主窗口，关闭窗口即可退出。
-- GUI 初始化异常会弹出错误提示。需要反馈问题时，可查看 `%APPDATA%\SonicInput\logs\crash.log`，分享前请隐去个人信息。
-- 发布检查会在全新配置下无参数启动打包后的程序，确认 Qt 事件循环运行且主窗口可见。
+- 启动时按需加载可选服务和词典，主窗口改用轻量 Qt 样式。保留主题色设置和 Fluent 设置界面。
+- 分块转写不再重复排队。结果就绪后直接唤醒等待线程，已完成的即时分块释放原始音频。
+- 本地词库先检索候选再评分，减少中文近音检索耗时和英文索引内存。
+- Windows 单文件版首次运行会在用户缓存目录保留解包文件，以便后续复用。每个版本单独缓存，旧版退出后可清理对应缓存。构建脚本默认最多使用四个逻辑核心。
+- 保留 v0.8.9 的启动修复。旧配置如设置了最小化启动，可运行 `SonicInput-v0.8.10-win64.exe --show` 打开窗口。
 
-## Windows startup fixes
+## Performance update
 
-New profiles open the main window by default. Existing tray preferences are preserved. Use `SonicInput-v0.8.9-win64.exe --show` to show the window for one launch. If the tray is unavailable, the window opens automatically and closing it exits the app. GUI initialization exceptions now display a diagnostic message and log path.
+- Load optional providers and pronunciation data on demand. Use lightweight styling for the main window.
+- Submit audio chunks once, wake on completion and release processed audio. Index lexicon candidates before scoring them.
+- The Windows executable caches extracted runtime files per version for faster repeat launches. You can remove an old version’s cache after exiting it.
+- Use `SonicInput-v0.8.10-win64.exe --show` to override a saved tray preference for one launch.
 
-Download the Windows x64 executable below. The accompanying SHA-256 file can be used to verify the download.
-
-Related reports: #4 and #5.
+The download includes a SHA-256 checksum. Local speech models are separate.

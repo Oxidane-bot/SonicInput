@@ -13,8 +13,10 @@
 - Local lexicon memory: user-confirmed entries are injected before later AI cleanup only when phonetically relevant
 - Lexicon review: the settings page can ask the configured AI provider to mine raw ASR context for candidate terms
 
-## What's New (v0.8.9)
-- New profiles open the main window. Use `SonicInput-v0.8.9-win64.exe --show` to override a saved start-minimized preference for one launch.
+## What's New (v0.8.10)
+- Chunked transcription waits for each submitted task once and releases completed audio. Lexicon lookup narrows candidates before scoring.
+- Cloud clients and pronunciation dictionaries load on demand. The Windows executable keeps a per-version runtime cache for subsequent launches.
+- New profiles open the main window. Use `SonicInput-v0.8.10-win64.exe --show` to override a saved start-minimized preference for one launch.
 - When the tray is unavailable, the main window stays accessible and closing it quits the app. GUI initialization errors show a message and log path.
 
 ## Performance Notes
@@ -26,7 +28,7 @@
 - 4GB RAM+, ~500MB disk
 
 ## Quick Start
-1. Download `SonicInput-v0.8.9-win64.exe` from [Releases](https://github.com/Oxidane-bot/SonicInput/releases)
+1. Download `SonicInput-v0.8.10-win64.exe` from [Releases](https://github.com/Oxidane-bot/SonicInput/releases)
 2. Run the exe; default hotkey is Ctrl+Alt+Space (customize it in settings if it conflicts)
 3. Enter cloud API keys in settings (optional) or use the local model
 

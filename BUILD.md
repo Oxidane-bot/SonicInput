@@ -41,6 +41,8 @@ v0.8.2 基线实测结果：QML 暂存目录由 14.9 MiB 降至 6.64 MiB；Nuitk
 
 ## 构建说明
 
+本地 Windows 构建最多使用 4 个逻辑处理器，并将编译进程优先级调至低于正常。Nuitka 对部分第三方 Python 模块使用字节码，原生计算库和应用代码仍按原方式打包。单文件版首次启动按版本解包，后续启动校验并复用用户缓存中的运行文件。清除缓存前请退出对应版本。
+
 ### Nuitka 配置详解
 
 ```python
@@ -181,7 +183,7 @@ SonicInput-v{version}-win64.exe        # 本地版（包含 sherpa-onnx）
 
 示例：
 ```
-SonicInput-v0.8.9-win64.exe
+SonicInput-v0.8.10-win64.exe
 ```
 
 ## 技术细节
@@ -234,7 +236,7 @@ Update UI translations with Qt tools (PySide6 bundle):
 ---
 
 **最后更新**：2026-07-29
-**适用版本**：v0.8.9+
+**适用版本**：v0.8.10+
 
 
 ## Release Script

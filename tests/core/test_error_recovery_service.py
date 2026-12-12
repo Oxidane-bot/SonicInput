@@ -72,7 +72,6 @@ def test_transcription_service_starts_error_recovery_component() -> None:
     service.task_queue_manager = Mock()
     service.error_recovery_service = Mock()
     service.event_service = None
-    service._init_transcription_pool = Mock()
     service.transcription_core = None
 
     assert service._do_start() is True

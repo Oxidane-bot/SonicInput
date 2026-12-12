@@ -30,6 +30,8 @@ class StreamingChunk:
     timestamp: float
     result_event: threading.Event
     result_container: Dict[str, Any]
+    sample_count: int
+    submitted: bool = False
 
 
 class StreamingCoordinator(LifecycleComponent):
@@ -60,6 +62,7 @@ class StreamingCoordinator(LifecycleComponent):
         # 流式模式配置
         self._streaming_mode_type: StreamingMode = streaming_mode
         self._streaming_active = False
+        self._accepting_chunks = False
         self._streaming_lock = threading.RLock()
         self._streaming_condition = threading.Condition(self._streaming_lock)
 
@@ -155,6 +158,7 @@ class StreamingCoordinator(LifecycleComponent):
                 return
 
             self._streaming_active = True
+            self._accepting_chunks = True
             self._reset_stats()
             self._clear_chunk_state()
 
@@ -185,6 +189,7 @@ class StreamingCoordinator(LifecycleComponent):
                 return self._get_stats()
 
             self._streaming_active = False
+            self._accepting_chunks = False
 
             # chunked 模式：处理剩余的块
             if self._streaming_mode_type == "chunked":
@@ -251,7 +256,9 @@ class StreamingCoordinator(LifecycleComponent):
 
             return stats
 
-    def add_streaming_chunk(self, audio_data: np.ndarray) -> int:
+    def add_streaming_chunk(
+        self, audio_data: np.ndarray, *, submitted: bool = False
+    ) -> int:
         """添加流式转录块（仅chunked模式）
 
         Args:
@@ -268,7 +275,7 @@ class StreamingCoordinator(LifecycleComponent):
             return -1
 
         with self._streaming_lock:
-            if not self._streaming_active:
+            if not self._accepting_chunks:
                 return -1
 
             chunk_id = self._next_chunk_id
@@ -289,7 +296,12 @@ class StreamingCoordinator(LifecycleComponent):
             # 创建流式块
             chunk = StreamingChunk(
                 chunk_id=chunk_id,
-                audio_data=audio_data.copy(),  # 复制数据避免引用问题
+                # The immediate task owns its input. Keep raw audio only for deferred work.
+                audio_data=np.empty(0, dtype=audio_data.dtype)
+                if submitted
+                else audio_data.copy(),
+                sample_count=len(audio_data),
+                submitted=submitted,
                 timestamp=time.time(),
                 result_event=result_event,
                 result_container=result_container,
@@ -450,6 +462,23 @@ class StreamingCoordinator(LifecycleComponent):
         min_length = min(len(previous_partial), len(current_partial))
         restart_threshold = max(1, min_length // 3)
         return common_prefix_length <= restart_threshold
+
+    def finish_chunk_input(self) -> tuple[List[StreamingChunk], List[StreamingChunk]]:
+        """Freeze input and snapshot both sets before another completion can move a chunk."""
+        with self._streaming_lock:
+            self._accepting_chunks = False
+            return list(self._streaming_chunks_by_id.values()), list(
+                self._completed_chunks_by_id.values()
+            )
+
+    def claim_chunk(self, chunk_id: int) -> bool:
+        """Reserve deferred work once, even if a flush races the stop request."""
+        with self._streaming_lock:
+            chunk = self._streaming_chunks_by_id.get(chunk_id)
+            if chunk is None or chunk.submitted:
+                return False
+            chunk.submitted = True
+            return True
 
     def get_pending_chunks(self) -> List[StreamingChunk]:
         """获取所有待处理的流式块
@@ -615,7 +644,7 @@ class StreamingCoordinator(LifecycleComponent):
             "average_chunk_time": 0.0,
             "realtime_updates": 0,
         }
-        self._next_chunk_id = 0
+        # Keep IDs unique so a late result cannot finish a later recording.
 
         # realtime 模式重置
         if self._streaming_mode_type == "realtime":

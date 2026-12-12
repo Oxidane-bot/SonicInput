@@ -8,8 +8,6 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
-from pypinyin import lazy_pinyin
-
 from ...ai.factory import AIClientFactory
 from ..services.config import ConfigKeys
 from .lexicon_matcher import is_conservative_phonetic_confusion
@@ -431,6 +429,8 @@ class LLMReviewService:
             or cls._cjk_count(new_form) < cls._MIN_CJK_CORE_CHARS
         ):
             return False
+        from pypinyin import lazy_pinyin
+
         old_syllables = tuple(lazy_pinyin(old_form))
         new_syllables = tuple(lazy_pinyin(new_form))
         if len(old_syllables) != len(new_syllables):

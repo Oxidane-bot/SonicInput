@@ -536,9 +536,6 @@ def run_gui(force_show: bool = False):
         from sonicinput.ui.components.system_tray.tray_controller import TrayController
         from sonicinput.core.voice_input_app import VoiceInputApp
 
-        # Import qt-material for modern UI theming
-        from qt_material import apply_stylesheet
-
         # IMPORTANT: Set AppUserModelID BEFORE creating QApplication
         # This is required for Windows taskbar icon to display correctly
         import ctypes
@@ -601,14 +598,25 @@ def run_gui(force_show: bool = False):
         localization_service = container.get(UILocalizationService)
         localization_service.apply_language()
 
-        # Apply Material Design theme
-        theme_file = f"dark_{theme_color}.xml"
-        try:
-            apply_stylesheet(qt_app, theme=theme_file)
-            print(f"[OK] qt-material theme applied: {theme_file}")
-        except Exception as e:
-            print(f"[WARN] Failed to apply qt-material theme: {e}")
-            print("  Continuing with default style...")
+        # Only the small QWidget shell needs styling. QML owns the Fluent surfaces.
+        accent = {
+            "blue": "#448aff",
+            "teal": "#1de9b6",
+            "purple": "#ab47bc",
+            "red": "#ff1744",
+            "pink": "#ff4081",
+            "amber": "#ffd740",
+        }.get(str(theme_color), "#4dd0e1")
+        qt_app.setStyleSheet(
+            "QMainWindow, QDialog { background: #232629; }"
+            "QLabel { color: #f4f6f8; }"
+            "QPushButton { background: #31363b; color: white; padding: 8px;"
+            f"border: 1px solid {accent}; border-radius: 5px; }}"
+            "QPushButton:hover { background: #414b53; }"
+            f"QPushButton:focus {{ border: 2px solid {accent}; padding: 7px; }}"
+            "QPushButton:pressed { background: #192025; }"
+            "QPushButton:disabled { color: #9aa4aa; border-color: #50595f; }"
+        )
 
         qt_app.setQuitOnLastWindowClosed(False)  # System tray app
         voice_app = VoiceInputApp(container)
@@ -940,6 +948,16 @@ def run_package_smoke() -> bool:
         )
     except Exception as exc:
         record("onnxruntime Python API", False, str(exc))
+
+    try:
+        from groq import Groq
+        from huggingface_hub import hf_hub_download
+
+        record(
+            "optional provider imports", callable(Groq) and callable(hf_hub_download)
+        )
+    except Exception as exc:
+        record("optional provider imports", False, str(exc))
 
     model_smoke_dir = os.environ.get("SONICINPUT_PACKAGE_SMOKE_MODEL_DIR")
     if model_smoke_dir:

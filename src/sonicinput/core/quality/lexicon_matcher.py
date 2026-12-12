@@ -12,8 +12,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Dict, List, Sequence, Tuple
 
-from pypinyin import lazy_pinyin
-
 
 _FUZZY_INITIALS: Tuple[Tuple[str, str], ...] = (
     ("zh", "z"),
@@ -36,12 +34,33 @@ _TERM_VARIANT_SCORE = 3
 _CONFIRMED_FUZZY_SCORE = 2
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _IndexedEntry:
     index: int
     entry: Dict[str, Any]
     term: str
     old_form: str
+
+
+def _pinyin(text: str) -> List[str]:
+    # Loading the pronunciation dictionaries is expensive for users without a lexicon.
+    from pypinyin import lazy_pinyin
+
+    return lazy_pinyin(text)
+
+
+def _syllable_key(syllable: str) -> str:
+    """Group possible near sounds for retrieval only. Scoring checks actual edits."""
+    for wide, narrow in _FUZZY_INITIALS:
+        if syllable.startswith(wide):
+            syllable = narrow + syllable[len(wide) :]
+            break
+    if syllable.startswith("n"):
+        syllable = "l" + syllable[1:]
+    for wide, narrow in _FUZZY_FINALS:
+        if syllable.endswith(wide):
+            return syllable[: -len(wide)] + narrow
+    return syllable
 
 
 def _is_cjk(char: str) -> bool:
@@ -167,123 +186,101 @@ def _count_single_confusion_subsequences(
     return count
 
 
+class _EntryIndex:
+    """One lookup snapshot, replaced as a unit when the lexicon changes."""
+
+    def __init__(self, entries: Sequence[Dict[str, Any]]) -> None:
+        self.entries = entries
+        self.entries_length = len(entries)
+        self.literal: dict[str, list[_IndexedEntry]] = defaultdict(list)
+        self.phonetic: dict[tuple[str, str], list[_IndexedEntry]] = defaultdict(list)
+        self.ascii: dict[tuple[int, str, str], list[_IndexedEntry]] = defaultdict(list)
+        self.window_sizes: set[int] = set()
+
+
 class LexiconMatcher:
     """Select accepted lexicon entries relevant to the current transcript."""
 
     def __init__(self) -> None:
         self._form_syllable_cache: Dict[str, Tuple[str, ...]] = {}
-        self._entries_identity: int | None = None
-        self._entries_length = -1
-        self._indexed_entries: Tuple[_IndexedEntry, ...] = ()
-        self._ascii_entries_by_token: Dict[str, Tuple[_IndexedEntry, ...]] = {}
-        self._ascii_entries_by_deleted_token: Dict[str, Tuple[_IndexedEntry, ...]] = {}
-        self._cjk_entries_by_syllable: Dict[str, Tuple[_IndexedEntry, ...]] = {}
-        self._other_entries: Tuple[_IndexedEntry, ...] = ()
+        self._index: _EntryIndex | None = None
 
     def invalidate_entry_index(self) -> None:
         """Discard cached candidates after the local lexicon changes."""
-        self._entries_identity = None
-        self._entries_length = -1
-        self._indexed_entries = ()
-        self._ascii_entries_by_token = {}
-        self._ascii_entries_by_deleted_token = {}
-        self._cjk_entries_by_syllable = {}
-        self._other_entries = ()
+        self._index = None
 
-    @staticmethod
-    def _deleted_token_variants(token: str) -> Tuple[str, ...]:
-        return tuple(
-            {token[:index] + token[index + 1 :] for index in range(len(token))}
-        )
-
-    def _index_entries(self, entries: Sequence[Dict[str, Any]]) -> None:
-        if self._entries_identity == id(entries) and self._entries_length == len(
-            entries
+    def _index_entries(self, entries: Sequence[Dict[str, Any]]) -> _EntryIndex:
+        lookup = self._index
+        if (
+            lookup is not None
+            and lookup.entries is entries
+            and lookup.entries_length == len(entries)
         ):
-            return
+            return lookup
 
-        ascii_by_token: Dict[str, List[_IndexedEntry]] = defaultdict(list)
-        ascii_by_deleted_token: Dict[str, List[_IndexedEntry]] = defaultdict(list)
-        cjk_by_syllable: Dict[str, List[_IndexedEntry]] = defaultdict(list)
-        other_entries: List[_IndexedEntry] = []
-        indexed_entries: List[_IndexedEntry] = []
+        lookup = _EntryIndex(entries)
         for index, entry in enumerate(entries):
             term = str(entry.get("term") or "").strip()
             old_form = str(entry.get("old_form") or "").strip()
             if not term or not old_form:
                 continue
-            indexed = _IndexedEntry(
-                index=index,
-                entry=entry,
-                term=term,
-                old_form=old_form,
-            )
-            indexed_entries.append(indexed)
-            index_forms = (old_form, term)
-            index_ascii_tokens = {
-                token for form in index_forms for token in self._ascii_form_tokens(form)
-            }
-            index_cjk_syllables = {
-                syllable
-                for form in index_forms
-                for syllable in self._form_syllables(form)
-            }
-            if index_ascii_tokens:
-                for token in index_ascii_tokens:
-                    ascii_by_token[token].append(indexed)
-                    if len(token) >= 3:
-                        for variant in self._deleted_token_variants(token):
-                            ascii_by_deleted_token[variant].append(indexed)
-            if index_cjk_syllables:
-                for syllable in index_cjk_syllables:
-                    cjk_by_syllable[syllable].append(indexed)
-            if not index_ascii_tokens and not index_cjk_syllables:
-                other_entries.append(indexed)
+            indexed = _IndexedEntry(index, entry, term, old_form)
+            # Raw literals remain valid even when a polyphone changes in context.
+            lookup.literal[old_form.casefold()[:2]].append(indexed)
+            for form in (old_form, term):
+                if _FLEXIBLE_ASCII_FORM_RE.fullmatch(form):
+                    tokens = self._ascii_form_tokens(form)
+                    target = "".join(tokens)
+                    # A single edit leaves at least one end intact for len >= 3.
+                    # Two constant-size keys avoid quadratic deleted-token strings.
+                    for side, char in (("first", target[0]), ("last", target[-1])):
+                        lookup.ascii[len(target), side, char].append(indexed)
+                    lookup.window_sizes.update(
+                        range(max(1, len(tokens) - 1), len(tokens) + 2)
+                    )
+                elif self._form_kind(form) == "cjk":
+                    syllables = self._form_syllables(form)
+                    if len(syllables) >= 2:
+                        key = _syllable_key(syllables[0]), _syllable_key(syllables[1])
+                        lookup.phonetic[key].append(indexed)
 
-        self._entries_identity = id(entries)
-        self._entries_length = len(entries)
-        self._indexed_entries = tuple(indexed_entries)
-        self._ascii_entries_by_token = {
-            token: tuple(matches) for token, matches in ascii_by_token.items()
-        }
-        self._ascii_entries_by_deleted_token = {
-            token: tuple(matches) for token, matches in ascii_by_deleted_token.items()
-        }
-        self._cjk_entries_by_syllable = {
-            syllable: tuple(matches) for syllable, matches in cjk_by_syllable.items()
-        }
-        self._other_entries = tuple(other_entries)
+        self._index = lookup
+        return lookup
 
     def _candidate_entries(
         self,
         entries: Sequence[Dict[str, Any]],
         cjk_segments: Sequence[Sequence[str]],
         ascii_segments: Sequence[Sequence[str]],
+        folded_text: str,
     ) -> Sequence[_IndexedEntry]:
-        self._index_entries(entries)
-        if len(self._indexed_entries) <= 512:
-            return self._indexed_entries
-
-        candidates: dict[int, _IndexedEntry] = {
-            indexed.index: indexed for indexed in self._other_entries
-        }
-        for ascii_segment in ascii_segments:
-            for token in ascii_segment:
-                for indexed in self._ascii_entries_by_token.get(token, ()):
-                    candidates[indexed.index] = indexed
-                for indexed in self._ascii_entries_by_deleted_token.get(token, ()):
-                    candidates[indexed.index] = indexed
-                for variant in self._deleted_token_variants(token):
-                    for indexed in self._ascii_entries_by_token.get(variant, ()):
+        lookup = self._index_entries(entries)
+        candidates: dict[int, _IndexedEntry] = {}
+        if lookup.literal:
+            prefixes = set(folded_text)
+            prefixes.update(folded_text[i : i + 2] for i in range(len(folded_text) - 1))
+            for prefix in prefixes:
+                for indexed in lookup.literal.get(prefix, ()):
+                    if indexed.old_form.casefold() in folded_text:
                         candidates[indexed.index] = indexed
-                    for indexed in self._ascii_entries_by_deleted_token.get(
-                        variant, ()
+        if lookup.phonetic:
+            for segment in cjk_segments:
+                keys = [_syllable_key(syllable) for syllable in segment]
+                for pair in zip(keys, keys[1:]):
+                    for indexed in lookup.phonetic.get(pair, ()):
+                        candidates[indexed.index] = indexed
+        for tokens in ascii_segments:
+            for size in lookup.window_sizes:
+                for start in range(len(tokens) - size + 1):
+                    window = tokens[start : start + size]
+                    length = sum(map(len, window))
+                    for side, char in (
+                        ("first", window[0][0]),
+                        ("last", window[-1][-1]),
                     ):
-                        candidates[indexed.index] = indexed
-        for cjk_segment in cjk_segments:
-            for syllable in cjk_segment:
-                for indexed in self._cjk_entries_by_syllable.get(syllable, ()):
-                    candidates[indexed.index] = indexed
+                        for n in range(length - 1, length + 2):
+                            for indexed in lookup.ascii.get((n, side, char), ()):
+                                candidates[indexed.index] = indexed
         return tuple(candidates.values())
 
     def _text_profile(self, text: str) -> Tuple[List[List[str]], List[List[str]], str]:
@@ -296,7 +293,7 @@ class LexiconMatcher:
 
         def _flush_cjk() -> None:
             if current_chars:
-                cjk_segments.append(lazy_pinyin("".join(current_chars)))
+                cjk_segments.append(_pinyin("".join(current_chars)))
                 current_chars.clear()
 
         def _flush_ascii_token() -> None:
@@ -337,11 +334,14 @@ class LexiconMatcher:
             if _is_cjk(char):
                 run.append(char)
             elif run:
-                syllables.extend(lazy_pinyin("".join(run)))
+                syllables.extend(_pinyin("".join(run)))
                 run.clear()
         if run:
-            syllables.extend(lazy_pinyin("".join(run)))
+            syllables.extend(_pinyin("".join(run)))
         result = tuple(syllables)
+        # Keep previous pronunciations across recordings, but bound stale entries.
+        if len(self._form_syllable_cache) >= 8192:
+            self._form_syllable_cache.clear()
         self._form_syllable_cache[form] = result
         return result
 
@@ -643,7 +643,9 @@ class LexiconMatcher:
 
         segments, ascii_segments, folded_text = self._text_profile(stripped)
         scored: List[Tuple[int, int, float, bool, int, Dict[str, Any]]] = []
-        for indexed in self._candidate_entries(entries, segments, ascii_segments):
+        for indexed in self._candidate_entries(
+            entries, segments, ascii_segments, folded_text
+        ):
             index = indexed.index
             entry = indexed.entry
             term = indexed.term

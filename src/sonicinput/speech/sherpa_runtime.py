@@ -68,14 +68,14 @@ def _candidate_dll_dirs() -> list[Path]:
 
     dirs.extend(path.parent for path in _sherpa_onnxruntime_dll_candidates())
 
-    # This import loads Python ORT's native extension. It must remain after the
-    # Sherpa-compatible ORT preload in configure_sherpa_dll_search_path().
+    # Locate Python ORT without initializing a second native runtime.
     try:
-        import onnxruntime
-
-        ort_dir = Path(onnxruntime.__file__).resolve().parent
-        dirs.extend([ort_dir / "capi", ort_dir])
-    except Exception as exc:  # noqa: BLE001
+        ort_spec = importlib.util.find_spec("onnxruntime")
+        if ort_spec and ort_spec.submodule_search_locations:
+            for location in ort_spec.submodule_search_locations:
+                ort_dir = Path(location).resolve()
+                dirs.extend([ort_dir / "capi", ort_dir])
+    except (ImportError, ValueError, OSError) as exc:
         logger.debug(f"onnxruntime package not available for DLL setup: {exc}")
 
     env_dll = os.environ.get("ONNXRUNTIME_DLL_PATH") or os.environ.get(

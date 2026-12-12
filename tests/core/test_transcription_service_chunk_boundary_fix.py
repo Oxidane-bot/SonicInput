@@ -4,38 +4,40 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from sonicinput.core.base.lifecycle_component import ComponentState
+from sonicinput.core.services.streaming_coordinator import StreamingCoordinator
 from sonicinput.core.services.transcription_service_refactored import (
     RefactoredTranscriptionService,
 )
 
 
-def _make_chunk(chunk_id: int, audio: np.ndarray, text: str) -> SimpleNamespace:
-    event = threading.Event()
-    event.set()
-    return SimpleNamespace(
-        chunk_id=chunk_id,
-        audio_data=audio,
-        result_event=event,
-        result_container={"success": True, "text": text},
-    )
+def _make_service() -> RefactoredTranscriptionService:
+    service = RefactoredTranscriptionService.__new__(RefactoredTranscriptionService)
+    service._state = ComponentState.RUNNING
+    service.streaming_coordinator = StreamingCoordinator()
+    service.task_queue_manager = Mock()
+    service.start_streaming()
+    return service
+
+
+def _complete_on_submit(service, texts):
+    def finish(*, data, **kwargs):
+        service.streaming_coordinator.complete_chunk(
+            data["chunk_id"], {"success": True, "text": next(texts)}
+        )
+
+    service.task_queue_manager.submit_task.side_effect = finish
 
 
 def test_stop_streaming_chunked_adds_context_overlap_and_dedupes_text() -> None:
-    service = RefactoredTranscriptionService.__new__(RefactoredTranscriptionService)
-    service.task_queue_manager = Mock()
-    service.streaming_coordinator = Mock()
-
+    service = _make_service()
     chunk1_audio = np.array([1.0, 2.0, 3.0], dtype=np.float32)
     chunk2_audio = np.array([4.0, 5.0], dtype=np.float32)
-    chunk1 = _make_chunk(0, chunk1_audio, "你好世界")
-    chunk2 = _make_chunk(1, chunk2_audio, "世界和平")
-
-    service.streaming_coordinator.get_streaming_mode.return_value = "chunked"
-    service.streaming_coordinator.get_pending_chunks.return_value = [chunk1, chunk2]
-    service.streaming_coordinator.get_completed_chunks.return_value = []
-    service.streaming_coordinator.stop_streaming.return_value = {"mode": "chunked"}
+    service.streaming_coordinator.add_streaming_chunk(chunk1_audio)
+    service.streaming_coordinator.add_streaming_chunk(chunk2_audio)
+    _complete_on_submit(service, iter(["你好世界", "世界和平"]))
 
     result = service.stop_streaming()
 
@@ -56,21 +58,13 @@ def test_stop_streaming_chunked_adds_context_overlap_and_dedupes_text() -> None:
 
 
 def test_stop_streaming_chunked_includes_chunks_completed_before_stop() -> None:
-    service = RefactoredTranscriptionService.__new__(RefactoredTranscriptionService)
-    service.task_queue_manager = Mock()
-    service.streaming_coordinator = Mock()
-
-    completed_chunk1 = _make_chunk(0, np.array([1.0], dtype=np.float32), "第一段。")
-    completed_chunk2 = _make_chunk(1, np.array([2.0], dtype=np.float32), "第二段。")
-    pending_chunk = _make_chunk(2, np.array([3.0], dtype=np.float32), "第三段。")
-
-    service.streaming_coordinator.get_streaming_mode.return_value = "chunked"
-    service.streaming_coordinator.get_completed_chunks.return_value = [
-        completed_chunk1,
-        completed_chunk2,
-    ]
-    service.streaming_coordinator.get_pending_chunks.return_value = [pending_chunk]
-    service.streaming_coordinator.stop_streaming.return_value = {"mode": "chunked"}
+    service = _make_service()
+    coordinator = service.streaming_coordinator
+    for n, text in enumerate(["第一段。", "第二段。"]):
+        chunk_id = coordinator.add_streaming_chunk(np.array([n + 1], dtype=np.float32))
+        coordinator.complete_chunk(chunk_id, {"success": True, "text": text})
+    coordinator.add_streaming_chunk(np.array([3.0], dtype=np.float32))
+    _complete_on_submit(service, iter(["第三段。"]))
 
     result = service.stop_streaming()
 
@@ -122,7 +116,6 @@ def test_normalized_suffix_prefix_overlap_skip_ignores_spacing_and_punctuation()
 def test_wait_for_chunk_results_uses_shared_timeout_budget() -> None:
     service = RefactoredTranscriptionService.__new__(RefactoredTranscriptionService)
     service._CHUNK_RESULT_MIN_TIMEOUT_SECONDS = 0.05
-    service._CHUNK_WAIT_POLL_INTERVAL_SECONDS = 0.005
 
     chunk1 = SimpleNamespace(
         chunk_id=0,
@@ -167,3 +160,49 @@ def test_add_streaming_chunk_submits_immediate_transcription_task() -> None:
         np.array([8.0, 9.0, 1.0, 2.0, 3.0], dtype=np.float32),
     )
     assert np.array_equal(service._streaming_chunk_prev_tail, audio)
+
+
+def test_stop_waits_for_inflight_result_without_resubmitting_or_polling() -> None:
+    service = _make_service()
+    coordinator = service.streaming_coordinator
+    audio = np.zeros(30 * 16000, dtype=np.float32)
+    chunk_id = service.add_streaming_chunk(audio)
+    (chunk,) = coordinator.get_pending_chunks()
+    assert chunk.audio_data.nbytes == 0
+    assert chunk.sample_count == len(audio)
+    assert service._streaming_chunk_prev_tail.nbytes == 9600 * 4
+    service.start_streaming_processing()
+
+    def finish(timeout):
+        assert 59 < timeout <= 60
+        assert coordinator.add_streaming_chunk(audio) == -1
+        coordinator.complete_chunk(chunk_id, {"success": True, "text": "结果"})
+        return True
+
+    chunk.result_event.wait = Mock(side_effect=finish)
+    assert service.stop_streaming()["text"] == "结果"
+    chunk.result_event.wait.assert_called_once()
+    service.task_queue_manager.submit_task.assert_called_once()
+
+
+def test_stale_result_cannot_complete_next_recording() -> None:
+    service = _make_service()
+    coordinator = service.streaming_coordinator
+    audio = np.ones(100, dtype=np.float32)
+    old_id = service.add_streaming_chunk(audio)
+    coordinator.stop_streaming()
+    service.start_streaming()
+    new_id = service.add_streaming_chunk(audio)
+    coordinator.complete_chunk(old_id, {"success": True, "text": "旧"})
+    assert len(coordinator.get_pending_chunks()) == 1
+    coordinator.complete_chunk(new_id, {"success": True, "text": "新"})
+    assert service.stop_streaming()["text"] == "新"
+
+
+def test_failed_submission_signals_completion() -> None:
+    service = _make_service()
+    service.task_queue_manager.submit_task.side_effect = RuntimeError("queue full")
+    with pytest.raises(RuntimeError, match="queue full"):
+        service.add_streaming_chunk(np.ones(10, dtype=np.float32))
+    assert not service.streaming_coordinator.get_pending_chunks()
+    assert service.stop_streaming()["stats"]["failed_chunks"] == 1

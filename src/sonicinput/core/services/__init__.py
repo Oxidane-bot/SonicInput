@@ -1,12 +1,19 @@
-"""核心服务模块
+"""Core services, with optional review dependencies loaded on first use."""
 
-包含应用程序的核心业务服务,实现高内聚、低耦合的服务架构。
-"""
+from typing import TYPE_CHECKING, Any
 
-from .review_scheduler_service import ReviewSchedulerService
 from .state_manager import StateManager
 
-__all__ = [
-    "ReviewSchedulerService",
-    "StateManager",
-]
+if TYPE_CHECKING:
+    from .review_scheduler_service import ReviewSchedulerService
+
+__all__ = ["ReviewSchedulerService", "StateManager"]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ReviewSchedulerService":
+        from .review_scheduler_service import ReviewSchedulerService
+
+        globals()[name] = ReviewSchedulerService
+        return ReviewSchedulerService
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

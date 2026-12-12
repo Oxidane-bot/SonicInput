@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sonicinput"
-version = "0.8.9"
+version = "0.8.10"
 description = "Lightweight voice input tool powered by sherpa-onnx and cloud ASR"
 requires-python = ">=3.10"
 
@@ -16,7 +16,6 @@ dependencies = [
     "pywin32>=306; sys_platform == 'win32'",
     "pyperclip>=1.8.4; sys_platform == 'win32'",
     "pynput>=1.7.6; sys_platform == 'win32'",
-    "qt-material>=2.17; sys_platform == 'win32'",
     # 通用依赖（跨平台）
     "requests>=2.31.0",
     "numpy>=1.24.0",

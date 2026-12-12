@@ -466,6 +466,22 @@ def _build_offline_bundle(
     return zip_path
 
 
+def _limit_build_workers() -> int:
+    """Keep local Windows builds responsive, including compiler subprocesses."""
+    if sys.platform == "win32" and not os.environ.get("GITHUB_ACTIONS"):
+        import psutil
+
+        process = psutil.Process()
+        allowed = process.cpu_affinity()
+        workers = min(4, len(allowed))
+        process.cpu_affinity(allowed[-workers:])
+        process.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        return workers
+    return min(4, os.cpu_count() or 1)
+
+
+build_workers = _limit_build_workers()
+print(f"[INFO] Compiler jobs: {build_workers}")
 version = get_version()
 print(f"Building SonicInput v{version}")
 build_start = time.perf_counter()
@@ -498,8 +514,36 @@ nuitka_cmd = [
     sys.executable,
     "-m",
     "nuitka",
+    f"--jobs={build_workers}",
     "--standalone",  # Create standalone distribution
-    "--onefile",  # Package everything into single .exe
+    "--onefile",
+    # Nuitka checks payload CRCs before reusing this per-user version directory.
+    f"--onefile-tempdir-spec={{CACHE_DIR}}/SonicInput/{version}",
+    "--onefile-as-archive",
+    "--noinclude-data-files=**/*.qmltypes",  # Qt tooling metadata
+    # Keep pure-Python dependency wrappers as bytecode. Native kernels stay native.
+    *[
+        f"--noinclude-custom-mode={package}:bytecode"
+        for package in (
+            "huggingface_hub",
+            "groq",
+            "httpx",
+            "httpcore",
+            "anyio",
+            "h11",
+            "pydantic",
+            "click",
+            "numpy",
+            "requests",
+            "urllib3",
+            "pypinyin",
+            "onnxruntime",
+            "filelock",
+            "tqdm",
+            "idna",
+            "charset_normalizer",
+        )
+    ],
     "--assume-yes-for-downloads",  # Allow required Nuitka helper downloads in non-interactive builds
     compiler_option,
     "--user-package-configuration-file=nuitka-package.config.yml",
@@ -511,7 +555,6 @@ nuitka_cmd = [
     "--include-package-data=sherpa_onnx",  # Include model/config data and C extension
     "--include-package-data=pypinyin",  # Runtime dictionaries used by lexicon matching
     "--noinclude-data-files=**/NUL",  # Do not mutate site-packages for a Windows-reserved filename
-    "--include-module=PySide6.QtUiTools",  # qt_material needs QtUiTools at runtime
     "--include-package=PySide6.QtQml",  # Fluent QML settings/overlay host
     "--include-package=PySide6.QtQuick",  # Qt Quick scene graph/window support
     "--include-package=PySide6.QtQuickControls2",  # FluentWinUI3 controls style
@@ -572,7 +615,6 @@ for dll_name in qml_runtime_dll_names:
     nuitka_cmd.append(f"--include-data-file={dll_path}={dll_name}")
 
 qt_dll_names = [
-    "Qt6UiTools.dll",
     "pyside6.abi3.dll",
     "pyside6qml.abi3.dll",
 ]
@@ -590,7 +632,7 @@ if shiboken_dll:
     )
 
 if not found_qt_dlls or not shiboken_dll:
-    print("[WARN] QtUiTools dependencies not fully found; QtUiTools may fail to load.")
+    print("[WARN] Qt binding libraries not fully found.")
 
 print("\nRunning Nuitka compilation...\n")
 print(f"Command: {' '.join(nuitka_cmd)}\n")

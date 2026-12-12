@@ -4,10 +4,8 @@
 职责单一，专注于组件协调而非具体实现。
 """
 
-import multiprocessing
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
@@ -24,107 +22,6 @@ from .model_manager import ModelManager
 from .streaming_coordinator import StreamingCoordinator
 from .task_queue_manager import TaskPriority, TaskQueueManager
 from .transcription_core import TranscriptionCore
-
-
-# ---------------------------------------------------------------------------
-# 多进程转写：模块级函数，可在子进程中执行（可 pickle）
-# ---------------------------------------------------------------------------
-
-# 进程级全局变量：每个子进程加载一次模型
-_PROCESS_ENGINE: Optional[Any] = None
-_PROCESS_MODEL_CONFIG: Optional[Dict[str, Any]] = None
-
-
-def _init_subprocess_worker(model_config: Dict[str, Any]) -> None:
-    """子进程初始化函数：加载 whisper 模型（每进程只执行一次）"""
-    global _PROCESS_ENGINE, _PROCESS_MODEL_CONFIG
-    _PROCESS_MODEL_CONFIG = model_config
-
-    try:
-        from ...speech.sherpa_runtime import configure_sherpa_dll_search_path
-
-        configure_sherpa_dll_search_path()
-        import sherpa_onnx
-
-        if model_config["model_type"] == "paraformer":
-            _PROCESS_ENGINE = sherpa_onnx.OnlineRecognizer.from_paraformer(
-                tokens=model_config["tokens"],
-                encoder=model_config["encoder"],
-                decoder=model_config["decoder"],
-                num_threads=model_config.get("num_threads", 4),
-                sample_rate=16000,
-                feature_dim=80,
-                decoding_method=model_config.get("decoding_method", "greedy_search"),
-                enable_endpoint_detection=False,
-                provider=model_config.get("provider", "cpu"),
-            )
-        elif model_config["model_type"] == "zipformer":
-            _PROCESS_ENGINE = sherpa_onnx.OnlineRecognizer.from_transducer(
-                tokens=model_config["tokens"],
-                encoder=model_config["encoder"],
-                decoder=model_config["decoder"],
-                joiner=model_config["joiner"],
-                num_threads=model_config.get("num_threads", 4),
-                sample_rate=16000,
-                feature_dim=80,
-                decoding_method=model_config.get("decoding_method", "greedy_search"),
-                enable_endpoint_detection=False,
-                provider=model_config.get("provider", "cpu"),
-            )
-        else:
-            raise ValueError(f"Unknown model type: {model_config['model_type']}")
-    except Exception as e:
-        _PROCESS_ENGINE = None
-        raise RuntimeError(f"Failed to load model in subprocess: {e}") from e
-
-
-def _transcribe_in_subprocess(task_data: Dict[str, Any]) -> Dict[str, Any]:
-    """在子进程中执行音频转写（供 ProcessPoolExecutor 调用）"""
-    global _PROCESS_ENGINE
-
-    if _PROCESS_ENGINE is None:
-        return {"success": False, "text": "", "error": "Model not loaded in subprocess"}
-
-    audio_data = task_data["audio_data"]
-
-    try:
-        # sherpa_onnx 已在 _init_subprocess_worker 中导入，此处直接使用全局引擎
-        if not isinstance(audio_data, np.ndarray):
-            audio_data = np.array(audio_data, dtype=np.float32)
-
-        # sherpa-onnx OnlineRecognizer 要求 int16 PCM 或 float32
-        # 如果是 float32（0.0-1.0范围），转为 int16
-        if audio_data.dtype == np.float32:
-            if audio_data.max() <= 1.0:
-                audio_data = (audio_data * 32767.0).astype(np.int16)
-            else:
-                audio_data = audio_data.astype(np.int16)
-
-        # 清空之前的输入
-        while not _PROCESS_ENGINE.is_started():
-            pass
-        _PROCESS_ENGINE.reset()
-
-        # 分块输入音频
-        chunk_size = 5120
-        for i in range(0, len(audio_data), chunk_size):
-            chunk = audio_data[i : i + chunk_size]
-            _PROCESS_ENGINE.accept_waveform(sample_rate=16000, waveform=chunk)
-
-        # 获取转写结果
-        text_parts = []
-        while True:
-            tail = _PROCESS_ENGINE.get_text()
-            if tail:
-                text_parts.append(tail)
-            if not _PROCESS_ENGINE.is_endpoint():
-                break
-
-        text = "".join(text_parts)
-        return {"success": True, "text": text, "error": None}
-
-    except Exception as e:
-        return {"success": False, "text": "", "error": str(e)}
 
 
 class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
@@ -147,7 +44,6 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
     _TEXT_OVERLAP_MAX_CHARS = 60
     _TEXT_NORMALIZED_OVERLAP_MIN_CHARS = 8
     _CHUNK_RESULT_MIN_TIMEOUT_SECONDS = 30.0
-    _CHUNK_WAIT_POLL_INTERVAL_SECONDS = 0.05
 
     def __init__(self, speech_service_factory, event_service=None, config_service=None):
         """初始化重构后的转录服务
@@ -199,10 +95,6 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
         )
         self.error_recovery_service = ErrorRecoveryService(event_service)
 
-        # 多进程池配置（用于并行转写）
-        self._transcription_pool: Optional[ProcessPoolExecutor] = None
-        self._pool_worker_count = max(1, (multiprocessing.cpu_count() or 1))
-
         # 状态管理（LifecycleComponent 提供 _state，不需要 _is_started）
         self._service_lock = threading.RLock()
         self._streaming_chunk_prev_tail = np.array([], dtype=np.float32)
@@ -214,50 +106,6 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
             "RefactoredTranscriptionService initialized",
             {"streaming_mode": streaming_mode},
         )
-
-    def _get_pool_model_config(self) -> Optional[Dict[str, Any]]:
-        """获取用于子进程池的模型配置"""
-        if not self.model_manager or not self.model_manager.is_model_loaded():
-            return None
-        model_name = (
-            self.config_service.get_setting(
-                ConfigKeys.TRANSCRIPTION_LOCAL_MODEL, "paraformer"
-            )
-            if self.config_service
-            else "paraformer"
-        )
-        try:
-            return self.model_manager.get_model_config(model_name)
-        except Exception:
-            return None
-
-    def _init_transcription_pool(self) -> None:
-        """初始化多进程转写池"""
-        if self._transcription_pool is not None:
-            return
-
-        model_config = self._get_pool_model_config()
-        if model_config is None:
-            app_logger.audio("Skipping transcription pool: model not loaded", {})
-            return
-
-        try:
-            self._transcription_pool = ProcessPoolExecutor(
-                max_workers=self._pool_worker_count,
-                initializer=_init_subprocess_worker,
-                initargs=(model_config,),
-            )
-            app_logger.audio(
-                "Transcription process pool initialized",
-                {"worker_count": self._pool_worker_count, "model_config": model_config},
-            )
-        except Exception as e:
-            app_logger.error(
-                "Failed to initialize transcription pool",
-                e,
-                context={"worker_count": self._pool_worker_count},
-            )
-            self._transcription_pool = None
 
     def _do_start(self) -> bool:
         """启动转录服务 - LifecycleComponent 实现
@@ -301,9 +149,6 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
                         },
                     )
 
-                # 初始化多进程转写池（在模型加载后）
-                self._init_transcription_pool()
-
                 app_logger.audio(
                     "RefactoredTranscriptionService started",
                     {
@@ -343,12 +188,6 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
             try:
                 # 停止流式转录 (LifecycleComponent)
                 self.streaming_coordinator.stop()
-
-                # 停止多进程转写池
-                if self._transcription_pool is not None:
-                    self._transcription_pool.shutdown(wait=True)
-                    self._transcription_pool = None
-                    app_logger.audio("Transcription process pool stopped", {})
 
                 # 停止任务队列
                 self.task_queue_manager.stop()
@@ -557,70 +396,36 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
             return {"text": final_text, "stats": stats}
 
         else:
-            # Chunked 模式：处理待处理的块
-            # 获取所有待处理的块
-            pending_chunks = self.streaming_coordinator.get_pending_chunks()
-            pending_chunks = sorted(pending_chunks, key=lambda c: c.chunk_id)
-            completed_chunks = self.streaming_coordinator.get_completed_chunks()
-            completed_chunks = sorted(completed_chunks, key=lambda c: c.chunk_id)
-
-            app_logger.audio(
-                "Processing pending chunks before stopping",
-                {"pending_count": len(pending_chunks)},
+            pending_chunks, completed_chunks = (
+                self.streaming_coordinator.finish_chunk_input()
             )
-
-            # 为每个待处理的块提交转录任务,并保存块的引用
-            pending_chunk_refs = []
-            overlap_samples = self._get_chunk_overlap_samples()
-            prev_tail = np.array([], dtype=np.float32)
-            pending_chunk_ids = {chunk.chunk_id for chunk in pending_chunks}
-            ordered_chunks = sorted(
+            chunks_for_text = sorted(
                 [*completed_chunks, *pending_chunks], key=lambda chunk: chunk.chunk_id
             )
-            for chunk in ordered_chunks:
-                chunk_audio = chunk.audio_data
-                if chunk.chunk_id in pending_chunk_ids:
-                    task_audio = self._build_streaming_task_audio(
-                        chunk_audio, prev_tail
+            for index, chunk in enumerate(chunks_for_text):
+                if not chunk.submitted and self.streaming_coordinator.claim_chunk(
+                    chunk.chunk_id
+                ):
+                    previous = chunks_for_text[index - 1].audio_data if index else None
+                    tail = (
+                        self._extract_chunk_tail(
+                            previous, self._get_chunk_overlap_samples()
+                        )
+                        if previous is not None
+                        else None
                     )
-                    task_data = {"chunk_id": chunk.chunk_id, "audio_data": task_audio}
-
-                    # 提交到任务队列进行转录
-                    self.task_queue_manager.submit_task(
-                        task_type="process_streaming_chunk",
-                        data=task_data,
-                        priority=TaskPriority.HIGH,
-                    )
-
-                    # 保存块的完整引用(包括result_event和result_container)
-                    pending_chunk_refs.append(chunk)
-
-                    app_logger.audio(
-                        "Submitted pending chunk for transcription",
-                        {
-                            "chunk_id": chunk.chunk_id,
-                            "audio_length": len(chunk_audio),
-                            "task_audio_length": len(task_audio),
-                            "context_overlap_samples": len(prev_tail),
-                        },
+                    self._submit_chunk(
+                        chunk.chunk_id,
+                        self._build_streaming_task_audio(chunk.audio_data, tail),
                     )
 
-                prev_tail = self._extract_chunk_tail(chunk_audio, overlap_samples)
-
-            # 使用统一起点等待，避免在异常场景下按“块数 × 超时”线性放大总耗时
-            timed_out_chunks = self._wait_for_chunk_results(pending_chunk_refs)
-
+            timed_out_chunks = self._wait_for_chunk_results(pending_chunks)
             if timed_out_chunks:
                 app_logger.audio(
                     "Chunks still pending after timeout",
                     {"chunk_ids": timed_out_chunks},
                 )
 
-            # 从所有块引用中提取转录文本。录音过程中已经完成的块会被
-            # StreamingCoordinator 移到 completed 列表，不能只读取 stop 时仍 pending 的块。
-            chunks_for_text = sorted(
-                [*completed_chunks, *pending_chunk_refs], key=lambda c: c.chunk_id
-            )
             text_parts = []
             completed_count = 0
 
@@ -639,7 +444,7 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
                 "Extracted transcription text from chunks",
                 {
                     "total_chunks": len(chunks_for_text),
-                    "pending_chunks": len(pending_chunk_refs),
+                    "pending_chunks": len(pending_chunks),
                     "precompleted_chunks": len(completed_chunks),
                     "completed_chunks": completed_count,
                     "text_length": len(transcribed_text),
@@ -664,64 +469,27 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
             return []
 
         started_at = time.monotonic()
-        timeout_by_chunk: Dict[int, float] = {}
-        audio_duration_by_chunk: Dict[int, float] = {}
-
+        # Await the earliest deadline first. All events share one start time;
+        # later results may already be ready when an earlier chunk times out.
+        deadlines = []
         for chunk in pending_chunk_refs:
-            audio_duration = (
-                len(chunk.audio_data) / 16000 if len(chunk.audio_data) > 0 else 0.0
-            )
-            audio_duration_by_chunk[chunk.chunk_id] = audio_duration
-            timeout_by_chunk[chunk.chunk_id] = max(
-                self._CHUNK_RESULT_MIN_TIMEOUT_SECONDS,
-                audio_duration * 2.0,
-            )
+            duration = getattr(chunk, "sample_count", len(chunk.audio_data)) / 16000
+            timeout = max(self._CHUNK_RESULT_MIN_TIMEOUT_SECONDS, duration * 2.0)
+            deadlines.append((timeout, duration, chunk))
 
-        pending: Dict[int, Any] = {
-            chunk.chunk_id: chunk
-            for chunk in pending_chunk_refs
-            if not chunk.result_event.is_set()
-        }
-        timed_out_chunks: List[int] = []
-
-        while pending:
-            now = time.monotonic()
-            elapsed = now - started_at
-
-            expired_ids = [
-                chunk_id
-                for chunk_id in pending
-                if elapsed >= timeout_by_chunk[chunk_id]
-            ]
-            for chunk_id in expired_ids:
-                pending.pop(chunk_id, None)
-                timed_out_chunks.append(chunk_id)
+        timed_out_chunks = []
+        for timeout, duration, chunk in sorted(deadlines, key=lambda item: item[0]):
+            remaining = max(0.0, started_at + timeout - time.monotonic())
+            if not chunk.result_event.wait(remaining):
+                timed_out_chunks.append(chunk.chunk_id)
                 app_logger.audio(
                     "Chunk processing timeout",
                     {
-                        "chunk_id": chunk_id,
-                        "timeout": timeout_by_chunk[chunk_id],
-                        "audio_duration": audio_duration_by_chunk[chunk_id],
+                        "chunk_id": chunk.chunk_id,
+                        "timeout": timeout,
+                        "audio_duration": duration,
                     },
                 )
-
-            if not pending:
-                break
-
-            for chunk_id, chunk in list(pending.items()):
-                if chunk.result_event.is_set():
-                    pending.pop(chunk_id, None)
-
-            if not pending:
-                break
-
-            next_remaining = min(
-                max(timeout_by_chunk[chunk_id] - (time.monotonic() - started_at), 0.0)
-                for chunk_id in pending
-            )
-            sleep_seconds = min(self._CHUNK_WAIT_POLL_INTERVAL_SECONDS, next_remaining)
-            if sleep_seconds > 0:
-                time.sleep(sleep_seconds)
 
         return timed_out_chunks
 
@@ -832,7 +600,9 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
         if not self.is_running:
             raise RuntimeError("Transcription service is not started")
 
-        chunk_id = self.streaming_coordinator.add_streaming_chunk(audio_data)
+        chunk_id = self.streaming_coordinator.add_streaming_chunk(
+            audio_data, submitted=True
+        )
         if chunk_id < 0:
             return chunk_id
 
@@ -843,29 +613,7 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
             audio_data, self._get_chunk_overlap_samples()
         )
 
-        # 优先使用多进程池进行并行转写（如果有可用池）
-        pool = getattr(self, "_transcription_pool", None)
-        if pool is not None:
-
-            def on_pool_result(future) -> None:
-                try:
-                    result = future.result()
-                except Exception as e:
-                    result = {"success": False, "text": "", "error": str(e)}
-                self.streaming_coordinator.complete_chunk(chunk_id, result)
-
-            pool.submit(
-                _transcribe_in_subprocess,
-                {"chunk_id": chunk_id, "audio_data": task_audio},
-            ).add_done_callback(on_pool_result)
-        else:
-            # 降级：使用任务队列（单线程）
-            self.task_queue_manager.submit_task(
-                task_type="process_streaming_chunk",
-                data={"chunk_id": chunk_id, "audio_data": task_audio},
-                priority=TaskPriority.HIGH,
-                max_retries=0,
-            )
+        self._submit_chunk(chunk_id, task_audio)
 
         app_logger.audio(
             "Streaming chunk submitted for immediate transcription",
@@ -877,6 +625,20 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
         )
 
         return chunk_id
+
+    def _submit_chunk(self, chunk_id: int, audio: np.ndarray) -> None:
+        try:
+            self.task_queue_manager.submit_task(
+                task_type="process_streaming_chunk",
+                data={"chunk_id": chunk_id, "audio_data": audio},
+                priority=TaskPriority.HIGH,
+                max_retries=0,
+            )
+        except Exception as exc:
+            self.streaming_coordinator.complete_chunk(
+                chunk_id, {"success": False, "text": "", "error": str(exc)}
+            )
+            raise
 
     def _get_chunk_overlap_samples(self) -> int:
         return int(self._CHUNK_CONTEXT_OVERLAP_SECONDS * 16000)
@@ -1263,16 +1025,12 @@ class RefactoredTranscriptionService(LifecycleComponent, ISpeechService):
 
         submitted_count = 0
         for chunk in pending_chunks:
-            # 避免重复提交已完成的块
-            if chunk.result_event.is_set():
+            if (
+                chunk.result_event.is_set()
+                or not self.streaming_coordinator.claim_chunk(chunk.chunk_id)
+            ):
                 continue
-
-            self.task_queue_manager.submit_task(
-                task_type="process_streaming_chunk",
-                data={"chunk_id": chunk.chunk_id, "audio_data": chunk.audio_data},
-                priority=TaskPriority.HIGH,
-                max_retries=0,
-            )
+            self._submit_chunk(chunk.chunk_id, chunk.audio_data)
             submitted_count += 1
 
         app_logger.audio(

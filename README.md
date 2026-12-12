@@ -13,8 +13,10 @@
 - 本地词汇记忆：用户确认后的词条会在后续 AI 清理前按同音/近音匹配注入
 - 词汇审查：设置页可调用当前 AI 提供商从 raw 转写上下文中挖掘候选词条
 
-## v0.8.9 更新
-- 新配置默认打开主窗口。已开启“启动后最小化到托盘”的用户可用 `SonicInput-v0.8.9-win64.exe --show` 临时显示主窗口。
+## v0.8.10 更新
+- 分块转写不再重复提交正在识别的音频，收到结果就继续处理，已完成的即时分块不保留整段音频。
+- 按需加载云服务和拼音词典。Windows 单文件版会在用户缓存目录保留当前版本的运行文件，加快下次启动。
+- 新配置默认打开主窗口。已开启“启动后最小化到托盘”的用户可用 `SonicInput-v0.8.10-win64.exe --show` 临时显示主窗口。
 - 托盘不可用时显示主窗口，关闭窗口即可退出。GUI 初始化异常会显示错误和日志路径。
 
 ## 性能优化记录
@@ -26,7 +28,7 @@
 - 内存 4GB+，磁盘 500MB
 
 ## 快速开始
-1. 从 [Releases](https://github.com/Oxidane-bot/SonicInput/releases) 下载 `SonicInput-v0.8.9-win64.exe`
+1. 从 [Releases](https://github.com/Oxidane-bot/SonicInput/releases) 下载 `SonicInput-v0.8.10-win64.exe`
 2. 双击运行，默认热键 Ctrl+Alt+Space（若冲突可在设置中自定义）
 3. 在设置中填写需要的云端 API Key（可选），或直接使用本地模型
 

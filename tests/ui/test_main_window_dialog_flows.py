@@ -186,7 +186,7 @@ def test_model_test_no_engine_shows_warning_with_valid_parent(
 @pytest.mark.gui
 @pytest.mark.e2e
 def test_model_test_with_engine_constructs_valid_progress_dialog(
-    qtbot, mock_config_service
+    qtbot, mock_config_service, monkeypatch
 ):
     """Engine present + model loaded triggers QProgressDialog construction.
 
@@ -208,10 +208,12 @@ def test_model_test_with_engine_constructs_valid_progress_dialog(
 
     window = _build_window(qtbot, mock_config_service, ui_model_service)
     try:
+        # Wait for the result dialog before destroying the worker's parent.
+        info = Mock(wraps=QMessageBox.information)
+        monkeypatch.setattr(QMessageBox, "information", info)
         window._settings_window.model_test_requested.emit()
-        # ModelTestThread is async; we only need the QProgressDialog
-        # constructor to have been called (guarded). Wait briefly.
-        qtbot.wait(150)
+        qtbot.waitUntil(lambda: info.called, timeout=5000)
+        speech_engine.transcribe.assert_called_once()
     finally:
         _teardown_window(window)
 
